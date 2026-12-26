@@ -5,7 +5,7 @@
   "license": "MIT AND (Apache-2.0 OR MIT) AND Unicode-3.0 AND CC0-1.0 AND Bitstream-Vera AND LicenseRef-Arev AND OFL-1.1-RFN AND BSD-3-Clause AND Unlicense AND FSFAP-no-warranty-disclaimer",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/apollohg/ferri-pdf.git",
+    "url": "git+https://github.com/ApolloHG/ferri-pdf.git",
     "directory": "wasm"
   },
   "keywords": ["pdf", "html", "css", "print", "wasm"],
