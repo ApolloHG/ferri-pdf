@@ -1,6 +1,6 @@
 mod common;
 
-use common::{PROFILE, assert_pt, local_options, painted_box};
+use common::{PROFILE, assert_labelled_pt, assert_pt, local_options, painted_box};
 use ferri_pdf::{DisplayItem, LayoutTrace, render_html};
 
 const RED: [u8; 3] = [u8::MAX, 0, 0];
@@ -15,6 +15,57 @@ fn render(body: &str, css: &str) -> LayoutTrace {
     .expect("table width constraints must render through shared sizing")
     .layout
     .unwrap()
+}
+
+#[test]
+fn auto_table_cells_size_percentage_images_before_resolving_the_percentage() {
+    const LOGO: &str = "<table><tr><td class=logo><img src='../assets/image-pattern.png'></td><td>text</td></tr></table>";
+    // The 80×40 px fixture has a natural width of 60 pt.
+    const NATURAL: f32 = 60.0;
+    for (rule, cell_width, image_width) in [
+        ("width:100%", NATURAL, NATURAL),
+        ("width:50%", NATURAL, NATURAL / 2.0),
+        ("width:100%;max-width:30pt", 30.0, 30.0),
+        ("width:30pt", 30.0, 30.0),
+        ("max-width:50%", NATURAL, NATURAL / 2.0),
+        ("width:calc(50% + 5pt)", NATURAL, NATURAL / 2.0 + 5.0),
+        ("display:block;width:100%;height:20pt", 40.0, 40.0),
+    ] {
+        let trace = render(LOGO, &format!(".logo{{background:blue}}img{{{rule}}}"));
+        assert_labelled_pt(rule, painted_box(&trace, BLUE).width, cell_width);
+        let images: Vec<_> = trace
+            .display_lists
+            .iter()
+            .flatten()
+            .filter_map(|item| match item {
+                DisplayItem::Image(image) => Some(image.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            images.len(),
+            1,
+            "{rule}: expected one painted logo, got {images:?}"
+        );
+        assert_labelled_pt(rule, images[0].width, image_width);
+        assert_labelled_pt(rule, images[0].height, image_width / 2.0);
+    }
+}
+
+#[test]
+fn percentage_images_can_shrink_below_their_natural_width_in_narrow_tables() {
+    let body = "<table><tr><td><img src='../assets/image-pattern.png'></td></tr></table>";
+    for (rule, expected) in [
+        ("width:100%", 20.0),
+        ("width:calc(50% + 25pt)", 25.0),
+        ("width:100%;min-width:30pt", 30.0),
+        ("width:100%;min-height:15pt", 30.0),
+        ("max-width:100%", 20.0),
+        ("width:40pt;max-width:100%", 20.0),
+    ] {
+        let trace = render(body, &format!("table{{max-width:20pt}}img{{{rule}}}"));
+        assert_labelled_pt(rule, painted_box(&trace, RED).width, expected);
+    }
 }
 
 #[test]

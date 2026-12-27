@@ -196,13 +196,33 @@ pub(super) fn measure<'a>(
         return crate::layout::tables::intrinsic(block, measurer, available);
     }
     Ok(outer_widths(
-        block.style(),
+        block,
         content(block, measurer, available)?,
         measurer.box_edges(block, 0.0)?,
     ))
 }
 
-pub(super) fn outer_widths(
+pub(super) fn outer_widths<'a>(
+    block: impl Into<BlockSource<'a>>,
+    mut sizes: IntrinsicWidths,
+    box_edges: crate::layout::geometry::Edges,
+) -> IntrinsicWidths {
+    let block = block.into();
+    let style = block.style();
+    // Replaced sizing has already applied the width constraints separately to
+    // each contribution, including percentage maximums on fixed-width images.
+    if block.image().is_none() || !crate::layout::images::has_cyclic_width(style) {
+        sizes = constrained_widths(style, sizes, box_edges);
+    }
+    let edges = box_edges.horizontal();
+    let margins =
+        style.margin[1].resolve(0.0).unwrap_or(0.0) + style.margin[3].resolve(0.0).unwrap_or(0.0);
+    sizes.min = (sizes.min + edges + margins).max(0.0);
+    sizes.max = (sizes.max + edges + margins).max(sizes.min);
+    sizes
+}
+
+fn constrained_widths(
     style: &crate::style::Style,
     mut sizes: IntrinsicWidths,
     box_edges: crate::layout::geometry::Edges,
@@ -280,10 +300,6 @@ pub(super) fn outer_widths(
     }
     sizes.min = constraints.constrain(sizes.min);
     sizes.max = constraints.constrain(sizes.max);
-    let margins =
-        style.margin[1].resolve(0.0).unwrap_or(0.0) + style.margin[3].resolve(0.0).unwrap_or(0.0);
-    sizes.min = (sizes.min + edges + margins).max(0.0);
-    sizes.max = (sizes.max + edges + margins).max(sizes.min);
     sizes
 }
 

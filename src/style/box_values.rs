@@ -138,6 +138,9 @@ impl Size {
             _ => None,
         }
     }
+    pub(crate) fn depends_on_percentage(&self) -> bool {
+        matches!(self.basis(), Self::Value(_)) && self.resolve_definite(None).is_none()
+    }
     /// Percentages, including inside calculations, need a definite basis.
     pub(crate) fn resolve_definite(&self, containing_size: Option<f32>) -> Option<f32> {
         match self {

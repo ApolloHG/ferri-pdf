@@ -43,7 +43,7 @@ pub(crate) fn measure<'a>(
         let edges = box_edges.horizontal();
         let outer = edges + margins.into_iter().flatten().sum::<f32>();
         let natural = intrinsic::content(*child, measurer, available)?;
-        let size = intrinsic::outer_widths(child_style, natural, box_edges);
+        let size = intrinsic::outer_widths(*child, natural, box_edges);
         let constraints = SizeConstraints::new(
             [
                 &child_style.width,

@@ -507,9 +507,7 @@ impl<'a> Item<'a> {
         intrinsic_tracks
             && [&style.height, &style.min_height, &style.max_height]
                 .into_iter()
-                .any(|size| {
-                    matches!(size.basis(), Size::Value(_)) && size.resolve_definite(None).is_none()
-                })
+                .any(Size::depends_on_percentage)
     }
 
     pub(crate) fn baseline(&self, measured: &ItemMetrics, intrinsic_tracks: bool) -> Option<f32> {

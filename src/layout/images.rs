@@ -8,7 +8,7 @@ use crate::layout::{
     measure::{FlowItem, MeasuredBlock, Measurer},
     ratio::PreferredRatio,
 };
-use crate::style::POINTS_PER_PIXEL;
+use crate::style::{POINTS_PER_PIXEL, Size};
 use crate::text::IntrinsicWidths;
 
 /// The replaced content's natural size in points, scaled by its selected source's pixel
@@ -93,11 +93,26 @@ pub(super) fn constraints<'a>(
 ) -> [SizeConstraints; 2] {
     let block = block.into();
     let style = block.style();
+    constraints_for(
+        block,
+        containing_width,
+        containing_height,
+        [&style.width, &style.min_width, &style.max_width],
+    )
+}
+
+fn constraints_for(
+    block: BlockSource<'_>,
+    containing_width: f32,
+    containing_height: Option<f32>,
+    width_sizes: [&Size; 3],
+) -> [SizeConstraints; 2] {
+    let style = block.style();
     let edges = edges(block, containing_width);
     let [horizontal, vertical] = crate::layout::ratio::axis_edges(&edges);
     let [widths, heights] = [
         SizeConstraints::new(
-            [&style.width, &style.min_width, &style.max_width],
+            width_sizes,
             Some(containing_width),
             style.box_sizing,
             horizontal,
@@ -130,7 +145,7 @@ pub(super) fn constraints<'a>(
     };
     [
         widths.with_intrinsic(
-            [&style.width, &style.min_width, &style.max_width],
+            width_sizes,
             intrinsic,
             Some((containing_width - horizontal - margins([1, 3])).max(0.0)),
         ),
@@ -164,7 +179,20 @@ pub(super) fn size<'a>(
         stretch_width,
         crate::layout::ratio::axis_edges(&edges),
     );
-    let [width, height] = constraints(block, containing_width, containing_height);
+    resolve_size(
+        &natural,
+        constraints(block, containing_width, containing_height),
+        used_width,
+        used_height,
+    )
+}
+
+fn resolve_size(
+    natural: &Natural,
+    [width, height]: [SizeConstraints; 2],
+    used_width: Option<f32>,
+    used_height: Option<f32>,
+) -> [f32; 2] {
     let constrain_width = |v| used_width.unwrap_or_else(|| width.constrain(v));
     let constrain_height = |v| used_height.unwrap_or_else(|| height.constrain(v));
     let sized = |specified: [Option<f32>; 2]| match (specified[0], specified[1]) {
@@ -216,19 +244,55 @@ pub(super) fn size<'a>(
     }
 }
 
+pub(super) fn has_cyclic_width(style: &crate::style::Style) -> bool {
+    style.width.depends_on_percentage() || style.max_width.depends_on_percentage()
+}
+
 /// Min- and max-content widths (CSS Sizing 3 §5.1): with only an aspect ratio the minimum is
 /// zero and the maximum stretches into `available`, the containing block width.
 pub(super) fn intrinsic<'a>(block: impl Into<BlockSource<'a>>, available: f32) -> IntrinsicWidths {
     let block = block.into();
-    let max = size(block, 0.0, available, None, None, None)[0];
-    let min = if block.image().unwrap().natural_size().ratio_only()
-        && !block.style().containment().size[0]
+    let style = block.style();
+    let width = size(block, 0.0, available, None, None, None)[0];
+    if !has_cyclic_width(style) {
+        let min =
+            if block.image().unwrap().natural_size().ratio_only() && !style.containment().size[0] {
+                constraints(block, 0.0, None)[0].constrain(0.0)
+            } else {
+                width
+            };
+        return IntrinsicWidths { min, max: width };
+    }
+
+    // CSS Sizing 3 §5.2.1: cyclic preferred and maximum widths resolve against
+    // zero for min-content, but take their initial values for max-content.
+    let axes = crate::layout::ratio::axis_edges(&edges(block, 0.0));
+    let natural = Natural::of(block, available, axes);
+    let mut min = width;
+    if let Some(ratio) = natural.ratio
+        && matches!(style.min_height.basis(), Size::Value(_))
     {
-        constraints(block, 0.0, None)[0].constrain(0.0)
-    } else {
-        max
-    };
-    IntrinsicWidths { min, max }
+        let heights = SizeConstraints::new(
+            [&Size::Auto, &style.min_height, &Size::Auto],
+            Some(0.0),
+            style.box_sizing,
+            axes[1],
+        );
+        min = min.max(ratio.width(heights.minimum));
+    }
+    let [preferred, maximum] = [&style.width, &style.max_width].map(|size| {
+        if size.depends_on_percentage() {
+            &Size::Auto
+        } else {
+            size
+        }
+    });
+    let limits = constraints_for(block, 0.0, None, [preferred, &style.min_width, maximum]);
+    let max = resolve_size(&natural, limits, None, None)[0];
+    IntrinsicWidths {
+        min,
+        max: max.max(min),
+    }
 }
 
 pub(super) fn measure<'a>(

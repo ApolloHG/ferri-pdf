@@ -650,7 +650,10 @@ impl<'a> Builder<'_, 'a> {
         result.width = measured.geometry.width + horizontal;
         if measured.math.is_some() {
             result.intrinsic = super::intrinsic::outer_widths(
-                measured.style,
+                BlockSource {
+                    block: measured.source,
+                    selected: measured.style,
+                },
                 result.intrinsic,
                 super::geometry::Edges {
                     padding: measured.geometry.padding,

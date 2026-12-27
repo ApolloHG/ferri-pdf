@@ -308,7 +308,7 @@ impl<'a> Plan<'a> {
             } else {
                 let natural = crate::layout::intrinsic::content(*child, measurer, available)?;
                 (
-                    crate::layout::intrinsic::outer_widths(style, natural, box_edges),
+                    crate::layout::intrinsic::outer_widths(*child, natural, box_edges),
                     natural.min,
                 )
             };
