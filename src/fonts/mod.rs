@@ -1,6 +1,7 @@
 //! Font data ownership and CSS face matching, independent of shaping and PDF output.
 mod baselines;
 mod bundled;
+mod embedding;
 mod feature_values;
 #[cfg(file_system)]
 mod installed;
@@ -15,6 +16,7 @@ mod woff;
 mod woff2;
 
 pub(crate) use baselines::BaselineTable;
+use embedding::ValidatedFace;
 pub(crate) use feature_values::FeatureValueType;
 pub(crate) use loading::OPTICAL_SIZE_AXIS;
 pub(crate) use metrics::{
@@ -228,7 +230,7 @@ pub(crate) fn cluster_boundaries(clusters: impl Iterator<Item = usize>, end: usi
 enum FontData {
     Bundled(&'static [u8]),
     #[cfg(test)]
-    Loaded(Arc<Vec<u8>>),
+    Loaded(Arc<ValidatedFace>),
     Lazy {
         sources: Arc<FontSources>,
         data: Arc<OnceLock<Option<LoadedFont>>>,
@@ -248,7 +250,7 @@ enum FaceOrigin {
 
 /// The data of the first `@font-face` source that loaded.
 struct LoadedFont {
-    data: Vec<u8>,
+    face: Arc<ValidatedFace>,
     /// The `url()` or installed file it came from; `None` for a bundled `local()` face.
     reference: Option<String>,
 }
@@ -278,16 +280,19 @@ impl FontFace {
         &self.settings
     }
     pub(crate) fn data(&self) -> Option<&[u8]> {
+        if let FontData::Bundled(bytes) = &self.data {
+            return Some(bytes);
+        }
+        Some(&self.validated()?.data)
+    }
+    fn validated(&self) -> Option<&ValidatedFace> {
         match &self.data {
-            FontData::Bundled(bytes) => Some(bytes),
+            FontData::Bundled(_) => None,
             #[cfg(test)]
-            FontData::Loaded(bytes) => Some(bytes),
-            FontData::Lazy { data, .. } => data
-                .get()
-                .and_then(Option::as_ref)
-                .map(|loaded| loaded.data.as_slice()),
+            FontData::Loaded(face) => Some(face),
+            FontData::Lazy { data, .. } => Some(&data.get()?.as_ref()?.face),
             #[cfg(file_system)]
-            FontData::Installed(source) => source.data(),
+            FontData::Installed(source) => source.validated.get()?.as_deref(),
         }
     }
     /// The index of the face in its data, which is a collection only for installed faces.
@@ -359,8 +364,16 @@ struct MatchedList {
     missing: Vec<String>,
 }
 
-/// A face and the bits of its variation values.
-type InstanceKey = (FontId, Vec<([u8; 4], u32)>);
+/// The exact axis settings used by both validation and PDF embedding.
+pub(crate) type VariationKey = Vec<([u8; 4], u32)>;
+pub(crate) fn variation_key(variations: &[FontVariation]) -> VariationKey {
+    variations
+        .iter()
+        .map(|variation| (variation.tag, variation.value.to_bits()))
+        .collect()
+}
+
+type InstanceKey = (FontId, VariationKey);
 impl Default for FontBook {
     fn default() -> Self {
         Self::with_preferences(FontPreferences::default())
@@ -498,13 +511,13 @@ impl FontBook {
         descriptor: FontDescriptor,
         data: Vec<u8>,
     ) -> Result<FontId, FontError> {
-        validate(&data, 0)?;
+        let face = ValidatedFace::load(Arc::new(data), 0)?;
         self.matched = Arc::default();
         let id = FontId(self.faces.len());
         self.faces.push(FontFace {
             descriptor,
             settings: FaceSettings::default(),
-            data: FontData::Loaded(Arc::new(data)),
+            data: FontData::Loaded(face),
             namespace: FontNamespace::ROOT,
         });
         Ok(id)
@@ -754,36 +767,6 @@ impl FontBook {
         }
         FontNamespace::ROOT
     }
-}
-
-/// Rejects face `index` of `data` if the renderer cannot both shape and embed it, as user
-/// agents sanitize fonts before use (CSS Fonts 4 §4.3): a font that fails is invalid, so
-/// loading moves on to the face's next source.
-fn validate(data: &[u8], index: u32) -> Result<(), FontError> {
-    let face = ttf_parser::Face::parse(data, index).map_err(FontError::InvalidFont)?;
-    embed_all_glyphs(data, index, &face, &[]).map_err(FontError::Unembeddable)
-}
-
-/// Embeds a subset of every glyph of `face`, face `index` of `data`, at `variations`, as the
-/// PDF writer embeds the glyphs it uses, so that success covers each subset the PDF needs.
-fn embed_all_glyphs(
-    data: &[u8],
-    index: u32,
-    face: &ttf_parser::Face<'_>,
-    variations: &[FontVariation],
-) -> Result<(), subsetter::Error> {
-    let glyphs: Vec<u16> = (0..face.number_of_glyphs()).collect();
-    let coordinates: Vec<_> = variations
-        .iter()
-        .map(|variation| (subsetter::Tag::new(&variation.tag), variation.value))
-        .collect();
-    subsetter::subset_with_variations(
-        data,
-        index,
-        &coordinates,
-        &subsetter::GlyphRemapper::new_from_glyphs_sorted(&glyphs),
-    )
-    .map(|_| ())
 }
 
 /// An `@font-face` source skipped because it could not be fetched or is not a usable font, or

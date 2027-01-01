@@ -111,6 +111,68 @@ fn one_scan_per_process_serves_every_render_with_the_same_folders() {
 }
 
 #[test]
+fn repeated_exports_reuse_embedding_checks_for_each_variable_font_weight() {
+    const VARIABLE: &str = "RobotoFlex.ttf";
+    // Distinct from the weights the other tests render with the same font.
+    const WEIGHTS: [f32; 3] = [463.0, 531.0, 728.0];
+    let folder = folder("variable-weights", &[VARIABLE]);
+    let mut options = RenderOptions {
+        include_layout: true,
+        ..Default::default()
+    };
+    options.print.fonts.font_dirs.push(folder.clone());
+    let export = |weights: &[f32]| {
+        let spans: String = weights
+            .iter()
+            .map(|weight| format!("<span style='font-weight:{weight}'>H</span>"))
+            .collect();
+        let html =
+            format!("<p style='font-family:Roboto Flex;font-optical-sizing:none'>{spans}</p>");
+        let (output, checks) = work::measured(Work::FontEmbeddingCheck, || {
+            render_html(&html, &options).unwrap()
+        });
+        assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+        let trace = output.layout.unwrap();
+        let selected: Vec<_> = trace.pages[0][0]
+            .runs
+            .iter()
+            .flat_map(|run| &run.variations)
+            .filter(|axis| axis.tag == *b"wght")
+            .map(|axis| axis.value)
+            .collect();
+        assert_eq!(
+            selected, weights,
+            "the PDF must use the requested instances"
+        );
+        (output.pdf, checks)
+    };
+    let initial = &WEIGHTS[..WEIGHTS.len() - 1];
+    let (first, initial_checks) = export(initial);
+    let (repeat, repeated_checks) = export(initial);
+    let additional_checks = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| export(&WEIGHTS));
+        let (pdf, checks) = export(&WEIGHTS);
+        let (other_pdf, other_checks) = worker.join().unwrap();
+        assert!(pdf == other_pdf, "concurrent exports must agree");
+        checks + other_checks
+    });
+    std::fs::remove_dir_all(folder).unwrap();
+    assert!(
+        initial_checks >= initial.len(),
+        "both new weights must be checked: {initial_checks}"
+    );
+    assert!(first == repeat, "cached checks must preserve the PDF bytes");
+    assert_eq!(
+        repeated_checks, 0,
+        "unchanged font and weights were checked again"
+    );
+    assert_eq!(
+        additional_checks, 1,
+        "both exports share the new weight's check"
+    );
+}
+
+#[test]
 fn a_scan_reads_only_the_headers_and_descriptive_tables_of_each_face() {
     let folder = folder("headers", &FAMILY_FILES);
     let total: u64 = FAMILY_FILES

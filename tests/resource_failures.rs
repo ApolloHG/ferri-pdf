@@ -599,8 +599,16 @@ fn broken_and_damaged_fonts_fall_back_and_report_each_failure() {
     for (variant, bytes) in sparse.into_iter().enumerate() {
         let reference = format!("sparse-{variant}.ttf");
         let mut corpus = Corpus::default();
+        // Warm the same URL and variation coordinates with the undamaged font.
+        let html = font_document(&reference);
+        corpus.insert(&reference, variable.clone());
+        let original = render(&reference, &html, &corpus);
+        assert!(
+            font_failures(&original).is_empty(),
+            "{reference} before replacement"
+        );
         corpus.insert(&reference, bytes);
-        let output = render(&reference, &font_document(&reference), &corpus);
+        let output = render(&reference, &html, &corpus);
         let failures = font_failures(&output);
         if !failures
             .iter()

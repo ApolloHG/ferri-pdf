@@ -38,6 +38,8 @@ pub(crate) enum Work {
     ShapePlan,
     /// A font list matched against the faces of a font book.
     FontListMatch,
+    /// A full-font subset made to check that a face or variation can be embedded.
+    FontEmbeddingCheck,
     /// A character whose script is looked up to split text into runs of one script.
     ScriptCharacter,
     /// A blurred shadow mask rasterized.
@@ -73,7 +75,7 @@ pub(crate) enum Work {
 }
 
 #[cfg(test)]
-const KINDS: usize = 30;
+const KINDS: usize = 31;
 
 #[cfg(test)]
 thread_local! {

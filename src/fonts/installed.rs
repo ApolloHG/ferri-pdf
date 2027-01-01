@@ -4,7 +4,7 @@
 use crate::fonts::loading::{ITALIC_AXIS, SLANT_AXIS, WEIGHT_AXIS, WIDTH_AXIS};
 use crate::fonts::{
     FaceSettings, FontData, FontDescriptor, FontFace, FontFaceStyle, FontNamespace,
-    FontPreferences, FontRange, FontSlant, FontWeight, FontWidth, matching, sfnt,
+    FontPreferences, FontRange, FontSlant, FontWeight, FontWidth, ValidatedFace, matching, sfnt,
 };
 use crate::work::{self, Work};
 use std::borrow::Cow;
@@ -244,16 +244,7 @@ pub(super) struct InstalledSource {
     pub path: Arc<Path>,
     pub index: u32,
     pub file: FileData,
-    /// Whether the face is a font the renderer can shape and embed.
-    pub usable: OnceLock<bool>,
-}
-impl InstalledSource {
-    pub(super) fn data(&self) -> Option<&[u8]> {
-        if self.usable.get() != Some(&true) {
-            return None;
-        }
-        self.file.get()?.as_deref().map(Vec::as_slice)
-    }
+    pub validated: OnceLock<Option<Arc<ValidatedFace>>>,
 }
 
 /// The fonts of `preferences`' folders, scanned once per process for each set of folders;
@@ -577,7 +568,7 @@ impl InstalledFonts {
                         path: face.path.clone(),
                         index: face.index,
                         file: shared,
-                        usable: OnceLock::new(),
+                        validated: OnceLock::new(),
                     })),
                     namespace: FontNamespace::ROOT,
                 }

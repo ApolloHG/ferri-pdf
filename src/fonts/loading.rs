@@ -3,16 +3,14 @@ use crate::fonts::installed::InstalledSource;
 use crate::fonts::{
     FontAdjustments, FontBook, FontData, FontError, FontFace, FontFaceStyle, FontFailure, FontId,
     FontInstance, FontRange, FontSelection, FontSlant, FontSource, FontSources, FontStyle,
-    FontVariation, FontWeight, LoadedFont, embed_all_glyphs, matching, sfnt, validate,
+    FontVariation, FontWeight, LoadedFont, ValidatedFace, matching, sfnt, variation_key,
 };
 #[cfg(file_system)]
 use crate::resources::ResourceError;
 use crate::resources::{ResourceBase, ResourceResolver};
 #[cfg(file_system)]
 use std::path::Path;
-#[cfg(file_system)]
-use std::sync::Arc;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 pub(super) const WEIGHT_AXIS: ttf_parser::Tag = ttf_parser::Tag::from_bytes(b"wght");
 pub(super) const WIDTH_AXIS: ttf_parser::Tag = ttf_parser::Tag::from_bytes(b"wdth");
@@ -164,7 +162,7 @@ impl FontBook {
             face.set_variation(ttf_parser::Tag::from_bytes(&variation.tag), variation.value)
                 .is_some()
         });
-        if !variations.is_empty() && !self.embeds_instance(id, data, &face, &variations) {
+        if !variations.is_empty() && !self.embeds_instance(id, face_entry, &face, &variations) {
             face = ttf_parser::Face::parse(data, index).map_err(FontError::InvalidFont)?;
             variations.clear();
             (weight, style) = (default_weight, default_style);
@@ -217,8 +215,8 @@ impl FontBook {
     /// unavailable, so matching moves on to the next candidate.
     #[cfg(file_system)]
     fn load_installed(&self, source: &InstalledSource) {
-        source.usable.get_or_init(|| {
-            let file = source
+        source.validated.get_or_init(|| {
+            let data = source
                 .file
                 .get_or_init(|| match std::fs::read(&source.path) {
                     Ok(data) => Some(Arc::new(data)),
@@ -233,13 +231,11 @@ impl FontBook {
                         );
                         None
                     }
-                });
-            let Some(data) = file else {
-                return false;
-            };
-            validate(data, source.index)
+                })
+                .as_ref()?;
+            ValidatedFace::load(data.clone(), source.index)
                 .map_err(|error| self.record_failure(installed_reference(&source.path), error))
-                .is_ok()
+                .ok()
         });
     }
 
@@ -254,28 +250,18 @@ impl FontBook {
             });
     }
 
-    /// Whether the author or installed face `id`, whose `data` is `face`, embeds at
-    /// `variations`; checked once per instance, recording why not. Bundled faces always embed.
+    /// Cache the result in this book so each failed instance is reported once per job.
     fn embeds_instance(
         &self,
         id: FontId,
-        data: &[u8],
+        entry: &FontFace,
         face: &ttf_parser::Face<'_>,
         variations: &[FontVariation],
     ) -> bool {
-        let Some(entry) = self.face(id) else {
+        let Some(validated) = entry.validated() else {
             return true;
         };
-        let Some(reference) = data_reference(entry) else {
-            return true;
-        };
-        let key = (
-            id,
-            variations
-                .iter()
-                .map(|variation| (variation.tag, variation.value.to_bits()))
-                .collect(),
-        );
+        let key = (id, variation_key(variations));
         if let Some(embeds) = self
             .instances
             .lock()
@@ -284,9 +270,11 @@ impl FontBook {
         {
             return *embeds;
         }
-        let embedded = embed_all_glyphs(data, entry.index(), face, variations);
+        let embedded = validated.check_instance(face, &key.1);
         let embeds = embedded.is_ok();
-        if let Err(error) = embedded {
+        if let Err(error) = embedded
+            && let Some(reference) = data_reference(entry)
+        {
             self.record_failure(
                 reference,
                 FontError::UnembeddableInstance {
@@ -339,12 +327,12 @@ impl FontBook {
                 .and_then(|fragment| {
                     let resource = resolver.resolve(reference, &sources.base)?;
                     let data = sfnt::decode(resource.bytes, fragment.as_deref())?;
-                    validate(&data, 0).map(|()| data)
+                    ValidatedFace::load(Arc::new(data), 0)
                 });
             match loaded {
-                Ok(data) => {
+                Ok(face) => {
                     return Some(LoadedFont {
-                        data,
+                        face,
                         reference: Some(reference.clone()),
                     });
                 }
@@ -359,7 +347,7 @@ impl FontBook {
     fn local_font(&self, name: &str) -> Option<LoadedFont> {
         if let Some(data) = self.bundled_local(name) {
             return Some(LoadedFont {
-                data: data.to_vec(),
+                face: ValidatedFace::bundled(data),
                 reference: None,
             });
         }
@@ -379,12 +367,12 @@ impl FontBook {
         };
         self.load_installed(source);
         let reference = installed_reference(&source.path);
-        let single = sfnt::single_face(source.data()?, source.index)
+        let single = sfnt::single_face(face.data()?, source.index)
             .map_err(FontError::from)
-            .and_then(|data| validate(&data, 0).map(|()| data));
+            .and_then(|data| ValidatedFace::load(Arc::new(data), 0));
         match single {
-            Ok(data) => Some(LoadedFont {
-                data,
+            Ok(face) => Some(LoadedFont {
+                face,
                 reference: Some(reference.1),
             }),
             Err(error) => {

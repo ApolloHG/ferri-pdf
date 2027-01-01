@@ -1,4 +1,4 @@
-use crate::fonts::{FontBook, FontId};
+use crate::fonts::{FontBook, FontId, VariationKey, variation_key};
 use crate::graphics::Projection;
 use crate::layout::TextLine;
 use crate::text::{GlyphRun, PositionedGlyph};
@@ -56,7 +56,7 @@ impl Glyph for PdfGlyph<'_> {
 }
 
 /// A face's variation coordinates and palette entries, which select distinct PDF fonts.
-type InstanceKey = (FontId, Vec<([u8; 4], u32)>, Option<Vec<PaletteColor>>);
+type InstanceKey = (FontId, VariationKey, Option<Vec<PaletteColor>>);
 
 const CHANNEL_MAX: f32 = 255.0;
 
@@ -180,14 +180,7 @@ impl<'a> TextWriter<'a> {
             .as_deref()
             .map(|colors| colors.iter().copied().map(palette_color).collect())
             .transpose()?;
-        let key = (
-            run.font_id,
-            run.variations
-                .iter()
-                .map(|variation| (variation.tag, variation.value.to_bits()))
-                .collect(),
-            palette,
-        );
+        let key = (run.font_id, variation_key(&run.variations), palette);
         if let Some(font) = self.embedded.get(&key) {
             return Ok(font.clone());
         }
